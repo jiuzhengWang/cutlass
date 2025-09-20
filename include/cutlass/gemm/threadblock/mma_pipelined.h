@@ -45,6 +45,8 @@
 #include "cutlass/gemm/gemm.h"
 #include "cutlass/gemm/threadblock/mma_base.h"
 
+#include <cstdio>
+
 /////////////////////////////////////////////////////////////////////////////////////////////////
 
 namespace cutlass {
@@ -415,6 +417,7 @@ public:
     IteratorB iterator_B,                             ///< iterator over B operand in global memory
     FragmentC const &src_accum)                       ///< source accumulator tile
   {
+    if (thread0()) printf("gemm/threadblcok/mma_pipelined.h\n");
     // Prologue
     prologue(iterator_A, iterator_B, gemm_k_iterations);
 

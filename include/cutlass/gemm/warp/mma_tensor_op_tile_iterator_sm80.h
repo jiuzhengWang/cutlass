@@ -54,6 +54,8 @@
 
 #include "cutlass/gemm/warp/mma_tensor_op_tile_iterator.h"
 
+#include <cstdio>
+
 ////////////////////////////////////////////////////////////////////////////////
 
 namespace cutlass {

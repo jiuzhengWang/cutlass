@@ -45,6 +45,8 @@
 #include "cutlass/gemm/kernel/default_gemm.h"
 #include "cutlass/gemm/device/default_gemm_configuration.h"
 
+#include <cstdio>
+
 ////////////////////////////////////////////////////////////////////////////////
 
 namespace cutlass {
@@ -406,6 +408,8 @@ public:
   /// Runs the kernel using initialized state.
   Status run(cudaStream_t stream = nullptr) {
 
+    //printf("gemm/device/gemm_batched.h run()\n");
+
     ThreadblockSwizzle threadblock_swizzle;
 
     dim3 grid = threadblock_swizzle.get_grid_shape(params_.grid_tiled_shape);
@@ -423,6 +427,9 @@ public:
         return Status::kErrorInternal;
       }
     }
+
+    //printf("grid : %d %d %d \n", grid.x, grid.y, grid.z);
+    //printf("block : %d %d %d \n", block.x, block.y, block.z);
 
     cutlass::Kernel<GemmKernel><<<grid, block, smem_size, stream>>>(params_);
 

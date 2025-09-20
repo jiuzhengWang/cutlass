@@ -184,6 +184,7 @@ public:
     Params const &params,
     SharedStorage &shared_storage)
   {
+    if (thread0()) printf("gemm/kernel/gemm_universal_with_visitor.h invoke() 187\n");
     GemmWithEpilogueVisitor op;
     op(params, shared_storage);
   }

@@ -1211,6 +1211,7 @@ public:
     Params const &params,
     SharedStorage &shared_storage)
   {
+    if (thread0()) printf("gemm/kernel/gemm_streamk_with_fused_epilogue.h invoke() 1214\n");
     GemmStreamkWithFusedEpilogue op(params, shared_storage);
     op();
   }
@@ -1237,6 +1238,8 @@ public:
   /// Executes one GEMM
   CUTLASS_DEVICE
   void operator()() {
+    
+    if (thread0()) printf("gemm/kernel/gemm_streamk_with_fused_epilogue.h operator() 1241\n");
     // Generic SK code path
     gemm();
 

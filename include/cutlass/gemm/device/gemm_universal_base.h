@@ -435,7 +435,7 @@ public:
     }
     else {
       CUTLASS_ASSERT(cuda_adapter == nullptr);
-
+      //printf("gemm/device/gemm_universal_base.h run() 438\n");
       Kernel2<GemmKernel><<<grid, block, kSharedStorageSize, stream>>>(params_);
 
       // Query for errors

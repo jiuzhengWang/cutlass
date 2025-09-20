@@ -39,6 +39,8 @@
 #include "cutlass/gemm/gemm.h"
 #include "cutlass/matrix_coord.h"
 
+#include <cstdio>
+
 /////////////////////////////////////////////////////////////////////////////////////////////////
 
 namespace cutlass {
@@ -138,7 +140,8 @@ struct GemmBatched {
   /// Executes one GEMM
   CUTLASS_DEVICE
   void operator()(Params const &params, SharedStorage &shared_storage) {
-
+    //if (thread0()) printf("gemm/kernel/gemm_batched.h operator()\n");
+  
     // Compute threadblock location
     ThreadblockSwizzle threadblock_swizzle;
 
@@ -158,6 +161,7 @@ struct GemmBatched {
       batch_idx < params.batch_count; 
       batch_idx += gridDim.z) {
 
+      //if (thread0()) printf("gemm/kernel/gemm_batched.h %d %d\n", batch_idx, params.gemm_k_iterations);
       // Compute initial location in logical coordinates
       cutlass::MatrixCoord tb_offset_A{
         threadblock_tile_offset.m() * Mma::Shape::kM,

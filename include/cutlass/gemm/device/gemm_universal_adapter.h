@@ -206,6 +206,7 @@ public:
   /// Gets the workspace size
   static size_t
   get_workspace_size(Arguments const& args) {
+    printf("gemm/device/gemm_universal_adapter.h get_workspace_size() 209\n");
     size_t workspace_bytes = 0;
     if (args.mode == GemmUniversalMode::kGemmSplitKParallel) {
       workspace_bytes += sizeof(int) * size_t(cute::size<0>(TileShape{})) * size_t(cute::size<1>(TileShape{}));

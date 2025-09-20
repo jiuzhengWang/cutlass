@@ -39,6 +39,7 @@
 #include "cute/tensor_predicate.hpp"
 #include "cute/numeric/arithmetic_tuple.hpp"
 
+#include <cstdio>
 
 /////////////////////////////////////////////////////////////////////////////////////////////////
 
@@ -171,6 +172,9 @@ struct CollectiveMma<
       int thread_idx,
       char *smem_buf)
   {
+    //if (thread0())
+    printf("gemm/collective/sm80_mma_multistage.h operator() 175\n");
+
     using namespace cute;
 
     static_assert(is_rmem<FrgTensorD>::value, "D tensor must be rmem resident.");
@@ -466,6 +470,8 @@ struct CollectiveMma<
       int thread_idx,
       char *smem_buf)
   {
+    //if (thread0()) 
+    printf("gemm/collective/sm80_mma_multistage.h operator() 472\n");
     using namespace cute;
 
     static_assert(is_rmem<FrgTensorD>::value, "D tensor must be rmem resident.");

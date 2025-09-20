@@ -332,7 +332,8 @@ public:
 
   /// Runs the kernel using initialized state.
   Status run(cudaStream_t stream = nullptr) {
-
+    
+    printf("gemm/device/gemm_splitk_parallel.h run() 336\n");
     //
     // Launch GEMM kernel
     //

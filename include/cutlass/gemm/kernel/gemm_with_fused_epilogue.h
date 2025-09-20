@@ -435,6 +435,7 @@ public:
     Params const &params,
     SharedStorage &shared_storage)
   {
+    if (thread0()) printf("gemm/kernel/gemm_with_fused_epilogue.h invoke() 438\n");
     GemmWithFusedEpilogue op;
     op(params, shared_storage);
   }

@@ -44,6 +44,8 @@
 #include "cutlass/numeric_types.h"
 
 #include "cutlass/gemm/threadblock/mma_base.h"
+#include <cstdio>
+
 
 /////////////////////////////////////////////////////////////////////////////////////////////////
 
@@ -238,6 +240,8 @@ public:
     int warp_idx_m = warp_idx_mn % Base::WarpCount::kM;
     int warp_idx_n = warp_idx_mn / Base::WarpCount::kM;
 
+    //if (warp_idx_k > 0)
+    	//printf("gemm/threadblock/multistage.h %d %d %d %d %d %d %d %d %d\n", warp_idx, lane_idx, Base::WarpGemm::kM, Base::WarpGemm::kN, Base::WarpGemm::kK, Base::WarpCount::kM, Base::WarpCount::kN, Base::WarpCount::kK, Base::kWarpGemmIterations);
     // Add per-warp offsets in units of warp-level tiles
     this->warp_tile_iterator_A_.add_tile_offset(
         {warp_idx_m, Base::kWarpGemmIterations * warp_idx_k});
@@ -608,6 +612,7 @@ public:
   }
 
 
+
   /// Perform the specified number of threadblock mainloop iterations of matrix
   /// multiply-accumulate.  Assumes prologue has been initiated.
   CUTLASS_DEVICE
@@ -615,8 +620,12 @@ public:
       int gemm_k_iterations,        ///< number of threadblock mainloop iterations
       FragmentC &accum,             ///< [in|out] accumulator tile
       IteratorA &iterator_A,        ///< [in|out] iterator over A operand in global memory
-      IteratorB &iterator_B)        ///< [in|out] iterator over B operand in global memory
+      IteratorB &iterator_B)
   {
+
+    if (thread0()) printf("gemm/threadblock/mma_multistage.h gemm_iters() gemm_k_iterations : %d \n", gemm_k_iterations);
+    if (thread0()) printf("gemm/threadblock/mma_multistage.h gemm_iters() kstages : %d \n", Base::kStages);
+
     PipeState pipe_state;
 
     // Disable global fetching if done with global fetch iterations
@@ -653,6 +662,87 @@ public:
         iterator_A,
         iterator_B,
         gemm_k_iterations);
+	    //if (thread0()) printf(" mma_multistage %d\n", gemm_k_iterations);
+    }
+
+    if (Detail::kStagedAccumulation) {
+      plus<FragmentC> plus_accum;
+      accum = plus_accum(accum, pipe_state.tmp_accum_);
+    }
+
+    // Commit and drain all pending and predicated cp.async pnz from the GEMM mainloop
+    cutlass::arch::cp_async_fence();
+    cutlass::arch::cp_async_wait<0>();
+    __syncthreads();
+
+  }
+
+  /// Perform the specified number of threadblock mainloop iterations of matrix
+  /// multiply-accumulate.  Assumes prologue has been initiated.
+  CUTLASS_DEVICE
+  void gemm_iters(
+      int gemm_k_iterations,        ///< number of threadblock mainloop iterations
+      FragmentC &accum,             ///< [in|out] accumulator tile
+      IteratorA &iterator_A,        ///< [in|out] iterator over A operand in global memory
+      IteratorB &iterator_B,
+      int32_t* idx,
+      int32_t* scl,
+      int32_t group_size)        ///< [in|out] iterator over B operand in global memory
+  {
+
+    //if (thread0()) printf("gemm/threadblock/mma_multistage.h gemm_iters() gemm_k_iterations : %d \n", gemm_k_iterations);
+    //if (thread0()) printf("gemm/threadblock/mma_multistage.h gemm_iters() kstages : %d \n", Base::kStages);
+
+    PipeState pipe_state;
+
+    // Disable global fetching if done with global fetch iterations
+    iterator_A.clear_mask(gemm_k_iterations == 0);
+    iterator_B.clear_mask(gemm_k_iterations == 0);
+
+    // Load first warp-tile's A fragment from shared memory
+    this->warp_tile_iterator_A_.set_kgroup_index(0);
+    this->warp_tile_iterator_A_.load(pipe_state.warp_loaded_frag_A_[0]);
+    ++this->warp_tile_iterator_A_;
+
+    // Load first warp-tile's B fragment from shared memory
+    this->warp_tile_iterator_B_.set_kgroup_index(0);
+    this->warp_tile_iterator_B_.load(pipe_state.warp_loaded_frag_B_[0]);
+    ++this->warp_tile_iterator_B_;
+
+    // Transform, if necessary, the first warp-tile's shared memory fragments
+    warp_mma_.transform(
+      pipe_state.warp_transformed_frag_A_[0],
+      pipe_state.warp_transformed_frag_B_[0],
+      pipe_state.warp_loaded_frag_A_[0],
+      pipe_state.warp_loaded_frag_B_[0]);
+
+    if (Detail::kStagedAccumulation) {
+      pipe_state.tmp_accum_.clear();
+    }
+
+    // Mainloop
+    int id = 0;
+    CUTLASS_GEMM_LOOP
+    for (; gemm_k_iterations > (-Base::kStages + 1);) {
+      mac_loop_iter(
+        pipe_state,
+        accum,
+        iterator_A,
+        iterator_B,
+        gemm_k_iterations);
+	//if (thread0()) printf(" mma_multistage %d %d\n", gemm_k_iterations, group_size);
+	//if (thread0()) printf(" mma_multistage %d %d %d %d\n", gemm_k_iterations, id, idx[id], scl[id]);
+	if (id < group_size) {
+	    //if (thread0()) printf(" mma_multistage %d %d %d %d\n", gemm_k_iterations, id, idx[id], scl[id]);
+            if (gemm_k_iterations == idx[id]) {
+	        //if (thread0()) printf(" mma_multistage match\n");
+                scale<FragmentC> sc_accum(scl[id]);
+	
+    	        accum = sc_accum(accum);
+		id++;
+	    }
+
+	}
     }
 
     if (Detail::kStagedAccumulation) {
@@ -715,19 +805,61 @@ public:
       ///< iterator over B operand in global memory
       IteratorB iterator_B,
       ///< initial value of accumulator
-      FragmentC const &src_accum) {
+      FragmentC const &src_accum,
+      int32_t* idx,
+      int32_t* scale,
+      int32_t group_size
+      ) {
 
+    //if (thread0()) printf("gemm/threadblock/mma_multistage.h operator() 722\n");
+    //if (thread0()) printf("gemm/threadblock/mma_multistage.h gemm_k_iterations : %d 722\n", gemm_k_iterations);
     // Prologue (start fetching iterations of global fragments into shared memory)
     prologue(iterator_A, iterator_B, gemm_k_iterations);
 
+    //if (thread0()) printf("gemm/threadblock/mma_multistage.h gemm_k_iterations : %d 722\n", gemm_k_iterations);
     // Wait until we have at least one completed global fetch stage
     gmem_wait();
 
+    //if (thread0()) printf("gemm/threadblock/mma_multistage.h gemm_k_iterations : %d 722\n", gemm_k_iterations);
+    // Initialize destination accumulators with source accumulators
+    accum = src_accum;
+
+    // Perform the MAC-iterations
+    gemm_iters(gemm_k_iterations, accum, iterator_A, iterator_B, idx, scale, group_size);
+    //if (thread0()) printf("gemm/threadblock/mma_multistage.h gemm_k_iterations : %d 722\n", gemm_k_iterations);
+  }
+
+  /// Perform a threadblock-scoped matrix multiply-accumulate
+  CUTLASS_DEVICE
+  void operator()(
+      ///< problem size of GEMM
+      int gemm_k_iterations,
+      ///< destination accumulator tile
+      FragmentC &accum,
+      ///< iterator over A operand in global memory
+      IteratorA iterator_A,
+      ///< iterator over B operand in global memory
+      IteratorB iterator_B,
+      ///< initial value of accumulator
+      FragmentC const &src_accum
+      ) {
+
+    if (thread0()) printf("gemm/threadblock/mma_multistage.h operator() 722\n");
+    //if (thread0()) printf("gemm/threadblock/mma_multistage.h gemm_k_iterations : %d 722\n", gemm_k_iterations);
+    // Prologue (start fetching iterations of global fragments into shared memory)
+    prologue(iterator_A, iterator_B, gemm_k_iterations);
+
+    //if (thread0()) printf("gemm/threadblock/mma_multistage.h gemm_k_iterations : %d 722\n", gemm_k_iterations);
+    // Wait until we have at least one completed global fetch stage
+    gmem_wait();
+
+    //if (thread0()) printf("gemm/threadblock/mma_multistage.h gemm_k_iterations : %d 722\n", gemm_k_iterations);
     // Initialize destination accumulators with source accumulators
     accum = src_accum;
 
     // Perform the MAC-iterations
     gemm_iters(gemm_k_iterations, accum, iterator_A, iterator_B);
+    //if (thread0()) printf("gemm/threadblock/mma_multistage.h gemm_k_iterations : %d 722\n", gemm_k_iterations);
   }
 };
 

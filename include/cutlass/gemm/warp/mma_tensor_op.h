@@ -55,6 +55,8 @@
 #include "cutlass/gemm/warp/mma_tensor_op_tile_iterator.h"
 #include "cutlass/gemm/warp/mma_tensor_op_tile_iterator_sm80.h"
 
+#include <cstdio>
+
 /////////////////////////////////////////////////////////////////////////////////////////////////
 
 namespace cutlass {
@@ -289,6 +291,8 @@ public:
     FragmentC const &C
   ) const {
 
+    //if (thread0()) printf("gemm/warp/mma_tensor_op.h 292 %d %d %d\n", blockIdx.x, blockIdx.y, blockIdx.z);
+
     using MmaOperandA = typename ArchMmaOperator::FragmentA;
     using MmaOperandB = typename ArchMmaOperator::FragmentB;
     using MmaOperandC = typename ArchMmaOperator::FragmentC;
@@ -299,7 +303,8 @@ public:
     MmaOperandB const *ptr_B = reinterpret_cast<MmaOperandB const *>(&B);
     MmaOperandC *ptr_D = reinterpret_cast<MmaOperandC *>(&D);
 
-      
+    //if (thread0()) printf("kverticalvisit : %d\n", kVerticalVisit);  
+    //if (thread0()) printf("krow kcolumn : %d %d\n", MmaIterations::kRow, MmaIterations::kColumn);  
     if (kVerticalVisit) {
       CUTLASS_PRAGMA_UNROLL
       for (int n = 0; n < MmaIterations::kColumn; ++n) {

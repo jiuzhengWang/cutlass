@@ -159,6 +159,9 @@ public:
     int64_t batch_stride_D{0};
     int64_t batch_stride_C{0};
 
+    int32_t * ref_idx;
+    int32_t * ref_scale;
+    int32_t group_size{2};
 
   protected:
 
@@ -223,6 +226,9 @@ public:
       batch_stride_B(args.batch_stride_B),
       batch_stride_C(args.batch_stride_C),
       batch_stride_D(args.batch_stride_D),
+      ref_idx(args.idx),
+      ref_scale(args.scale),
+      group_size(args.group_size),
       barrier_workspace(nullptr),
       partials_workspace(nullptr)
     {
@@ -329,6 +335,7 @@ public:
     /// Returns the grid extents in thread blocks to launch
     dim3 get_grid_dims() const
     {
+      if (thread0()) printf("gemm/kernel/gemm_universal_with_visitor_streamk.h 338 grid_dim()\n");
       return block_mapping.get_grid_dims();
     }
 
@@ -664,6 +671,7 @@ protected:
     int dp_start_block_idx,
     int block_iter_begin)
   {
+    //if (thread0()) printf("gemm/kernel/gemm_universal_with_visitor_streamk.h process_tile() 667\n");
     // Initialize input iterators
     typename Mma::IteratorA iterator_A = init_iterator_A(tile_work, params.mode);
     typename Mma::IteratorB iterator_B = init_iterator_B(tile_work, params.mode);
@@ -680,7 +688,10 @@ protected:
       lane_idx);
 
     // Perform this tile's range of multiply-accumulate (MAC) iterations
-    mma(tile_work.k_iters_remaining, accumulator_tile, iterator_A, iterator_B, accumulator_tile);
+    //mma(tile_work.k_iters_remaining, accumulator_tile, iterator_A, iterator_B, accumulator_tile);
+    //if (thread0()) printf("gemm/kernel/gemm_universal_with_visitor_streamk.h process_tile() 685 : %d %d %d\n", params.ref_idx[0], params.ref_scale[0], params.group_size);
+    //printf("%d %d %d\n", blockIdx.x, threadIdx.x, tile_work.k_iters_remaining);
+    mma(tile_work.k_iters_remaining, accumulator_tile, iterator_A, iterator_B, accumulator_tile, params.ref_idx, params.ref_scale, params.group_size);
 
     if ((ThreadblockSwizzle::kReductionStrategy == ThreadblockSwizzle::kAtomic) ||
         (params.block_mapping.reduction_blocks == 0) ||
@@ -689,7 +700,7 @@ protected:
       //
       // Cooperative SK peer reduction or DP block
       //
-
+      //if (thread0()) printf("gemm/kernel/gemm_universal_with_visitor_streamk.h process_tile() 702\n");
       int first_block_idx = params.block_mapping.get_first_block_idx(tile_work.tile_idx, block_idx);
 
       if (!tile_work.tile_finished(params)) {
@@ -731,6 +742,7 @@ protected:
   CUTLASS_DEVICE
   void gemm()
   {
+    //if (thread0()) printf("gemm/kernel/gemm_universal_with_visitor_streamk.h gemm() 745\n");
     // Initialize block's iteration range
     int tile_idx = 0;
     int block_iter_begin = 0;
@@ -754,6 +766,7 @@ protected:
 
     if (dp_block)
     {
+      //if (thread0()) printf("gemm/kernel/gemm_universal_with_visitor_streamk.h dpblock 769\n");
       // This is a DP block
       int dp_block_idx = block_idx - dp_start_block_idx;
       int first_dp_tile = (params.block_mapping.cohort_raster) ? 0 : params.block_mapping.sk_tiles;
@@ -782,6 +795,7 @@ protected:
     }
     else if (sk_block)
     {
+      //if (thread0()) printf("gemm/kernel/gemm_universal_with_visitor_streamk.h sk_block 798\n");
       // This is a SK block
       int block_iter_end;
       params.block_mapping.get_iter_extents(block_idx, block_iter_begin, block_iter_end);
@@ -792,6 +806,7 @@ protected:
     }
     else
     {
+      //if (thread0()) printf("gemm/kernel/gemm_universal_with_visitor_streamk.h reduce_block 809 %d\n", reduce_block);
       if (reduce_block)
       {
         // This is a reduction threadblock
@@ -852,6 +867,7 @@ public:
     Params const &params,
     SharedStorage &shared_storage)
   {
+    //if (thread0()) printf("gemm/kernel/gemm_universal_with_visitor_streamk.h invoke() 855\n");
     GemmWithEpilogueVisitorStreamk op(params, shared_storage);
     op();
   }

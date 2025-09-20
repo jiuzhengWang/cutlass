@@ -424,6 +424,7 @@ struct ThreadblockSwizzleStreamK {
     avail_sms(fast_max(1, avail_sms_)),
     cohort_raster(false)
   {
+    if (thread0()) printf("gemm/threadblock/threadblock_swizzle_streamk.h 427\n");
     int gpu_occupancy = device_sms_ * sm_occupancy;
     int iters_per_tile = (problem_size.k() + tile_size_.k() - 1) / tile_size_.k();
     int sk_iters_per_normal_block = 0;
@@ -606,12 +607,14 @@ struct ThreadblockSwizzleStreamK {
   /// Number of blocks performing useful work
   int get_num_active_blocks() const
   {
+    if (thread0()) printf("gemm/threadblock/threadblock_swizzle_streamk.h sk_waves : %d  avail_sms %d  dp_blocks %d  reduction_blocks %d\n", sk_waves, avail_sms, dp_blocks, reduction_blocks);
     return (sk_waves * avail_sms) + dp_blocks + reduction_blocks;
   }
 
   /// Obtains number of threadblocks per GEMM
   int get_num_blocks() const
   {
+    if (thread0()) printf("gemm/threadblock/threadblock_swizzle_streamk.h get_num_blocks() 685\n");
     int active_blocks = get_num_active_blocks();
     if (remap_block_indices)
     {

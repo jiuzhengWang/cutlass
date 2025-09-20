@@ -148,6 +148,10 @@ public:
     typename LayoutC::Stride::LongIndex ldc{0};
     typename LayoutC::Stride::LongIndex ldd{0};
 
+    int32_t * idx;
+    int32_t * scale;
+    int32_t group_size;
+
     int avail_sms{-1};          /// The number of SMs that StreamK dispatch heuristics will attempt to load-balance across (-1 defaults to device width, 1 implies classic data-parallel scheduling)
 
 
@@ -224,6 +228,44 @@ public:
       CUTLASS_TRACE_HOST("GemmUniversalStreamk::Arguments::Arguments() - problem_size: " << problem_size);
     }
 
+    /// Constructor
+    Arguments(
+      GemmUniversalMode mode,
+      GemmCoord problem_size,
+      int batch_split,                              /// Either (mode == GemmUniversalMode::kBatched) the batch count, or (mode == GemmUniversalMode::kGemm) the tile-splitting factor (1 defaults to StreamK, >1 emulates Split-K)
+      typename EpilogueOutputOp::Params epilogue,
+      void const * ptr_A,
+      void const * ptr_B,
+      void const * ptr_C,
+      void * ptr_D,
+      int64_t batch_stride_A,
+      int64_t batch_stride_B,
+      int64_t batch_stride_C,
+      int64_t batch_stride_D,
+      typename LayoutA::Stride::LongIndex lda,
+      typename LayoutB::Stride::LongIndex ldb,
+      typename LayoutC::Stride::LongIndex ldc,
+      typename LayoutC::Stride::LongIndex ldd,
+      int32_t * ref_idx,
+      int32_t * ref_scale,
+      int32_t ref_group_size,
+      int avail_sms = -1                            /// The number of SMs that StreamK dispatch heuristics will attempt to load-balance across (-1 defaults to device width, 1 implies classic data-parallel scheduling)
+    ):
+      mode(mode),
+      problem_size(problem_size),
+      batch_count(batch_split),
+      epilogue(epilogue),
+      ptr_A(ptr_A), ptr_B(ptr_B), ptr_C(ptr_C), ptr_D(ptr_D),
+      batch_stride_A(batch_stride_A), batch_stride_B(batch_stride_B), batch_stride_C(batch_stride_C), batch_stride_D(batch_stride_D),
+      lda(lda), ldb(ldb), ldc(ldc), ldd(ldd), idx(ref_idx), scale(ref_scale), group_size(ref_group_size), avail_sms(avail_sms)
+    {
+      stride_a = make_Coord(lda);
+      stride_b = make_Coord(ldb);
+      stride_c = make_Coord(ldc);
+      stride_d = make_Coord(ldd);
+      CUTLASS_TRACE_HOST("GemmUniversalStreamk::Arguments::Arguments() - problem_size: " << problem_size);
+    }
+
     /// Returns arguments for the transposed problem
     Arguments transposed_problem() const
     {
@@ -275,6 +317,10 @@ public:
 
     int64_t batch_stride_D{0};
     int64_t batch_stride_C{0};
+
+    int32_t * ref_idx;
+    int32_t * ref_scale;
+    int32_t group_size{2};
 
 
   protected:
@@ -338,6 +384,9 @@ public:
       batch_stride_B(args.batch_stride_B),
       batch_stride_C(args.batch_stride_C),
       batch_stride_D(args.batch_stride_D),
+      ref_idx(args.ref_idx),
+      ref_scale(args.ref_scale),
+      group_size(args.group_size),
       barrier_workspace(nullptr),
       partials_workspace(nullptr)
     {
@@ -437,6 +486,7 @@ public:
     int get_grid_blocks() const
     {
       dim3 grid_dims = get_grid_dims();
+      if (thread0()) printf("gemm/kernel/gemm_universal_with_visitor_streamk.h 488 grid_dim() %d %d %d\n", grid_dims.x, grid_dims.y, grid_dims.z);
       return grid_dims.x * grid_dims.y * grid_dims.z;
     }
 
@@ -937,6 +987,7 @@ protected:
     int dp_start_block_idx,
     int block_iter_begin)
   {
+    if (thread0()) printf("gemm/kernel/gemm_universal_streamk.h process_tile() 986\n");
     // Initialize input iterators
     typename Mma::IteratorA iterator_A = init_iterator_A(tile_work, params.mode);
     typename Mma::IteratorB iterator_B = init_iterator_B(tile_work, params.mode);
@@ -953,7 +1004,8 @@ protected:
       lane_idx);
 
     // Perform this tile's range of multiply-accumulate (MAC) iterations
-    mma(tile_work.k_iters_remaining, accumulator_tile, iterator_A, iterator_B, accumulator_tile);
+    if (thread0()) printf("gemm/kernel/gemm_universal_streamk.h process_tile() 996 : %d %d %d\n", params.ref_idx[0], params.ref_scale[0], params.group_size);
+    mma(tile_work.k_iters_remaining, accumulator_tile, iterator_A, iterator_B, accumulator_tile, params.ref_idx, params.ref_scale, params.group_size);
 
     if ((ThreadblockSwizzle::kReductionStrategy == ThreadblockSwizzle::kAtomic) ||
         (params.block_mapping.reduction_blocks == 0) ||
@@ -1004,6 +1056,7 @@ protected:
   CUTLASS_DEVICE
   void gemm()
   {
+    if (thread0()) printf("gemm/kernel/gemm_universal_streamk.h gemm() 1054\n");
     // Initialize block's iteration range
     int tile_idx = 0;
     int block_iter_begin = 0;
@@ -1125,6 +1178,7 @@ public:
     Params const &params,
     SharedStorage &shared_storage)
   {
+    if (thread0()) printf("gemm/kernel/gemm_universal_streamk.h invoke() 1177\n");
     GemmUniversalStreamk op(params, shared_storage);
     op();
   }
@@ -1153,6 +1207,8 @@ public:
   CUTLASS_DEVICE
   void operator()()
   {
+    
+    if (thread0()) printf("gemm/kernel/gemm_universal_streamk.h operator() 1206\n");
     // Generic SK code path
     gemm();
 

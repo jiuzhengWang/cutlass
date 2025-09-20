@@ -201,6 +201,8 @@ struct Gemm {
   /// Executes one GEMM
   CUTLASS_DEVICE
   void operator()(Params const &params, SharedStorage &shared_storage) {
+    
+    if (thread0()) printf("gemm/kernel/gemm.h operator() 205\n");
 
     // Compute threadblock location
     ThreadblockSwizzle threadblock_swizzle;

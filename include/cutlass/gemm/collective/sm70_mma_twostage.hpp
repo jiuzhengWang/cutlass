@@ -39,6 +39,7 @@
 #include "cute/atom/mma_atom.hpp"
 #include "cute/tensor_predicate.hpp"
 
+#include <cstdio>
 
 /////////////////////////////////////////////////////////////////////////////////////////////////
  
@@ -165,6 +166,7 @@ struct CollectiveMma<
       int thread_idx,
       char *smem_buf) 
   {
+    if (thread0()) printf("gemm/collective/sm70_twostage.h 169\n");
     using namespace cute;
 
     (void)residue_mnk;
@@ -408,6 +410,8 @@ struct CollectiveMma<
       int thread_idx,
       char *smem_buf) 
   {
+
+    if (thread0()) printf("gemm/collective/sm70_twostage.h 414\n");
     using namespace cute;
 
     static_assert(is_rmem<FrgTensorD>::value, "D tensor must be rmem resident.");

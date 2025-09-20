@@ -133,6 +133,7 @@ struct GemmSplitKParallel {
   CUTLASS_DEVICE
   void operator()(Params const &params, SharedStorage &shared_storage) {
 
+    if (thread0()) printf("gemm/kernel/gemm_splitk_parallel.h operator() 136\n");
     // Compute threadblock location
     ThreadblockSwizzle threadblock_swizzle;
 
