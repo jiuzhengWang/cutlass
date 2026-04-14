@@ -623,8 +623,8 @@ public:
       IteratorB &iterator_B)
   {
 
-    if (thread0()) printf("gemm/threadblock/mma_multistage.h gemm_iters() gemm_k_iterations : %d \n", gemm_k_iterations);
-    if (thread0()) printf("gemm/threadblock/mma_multistage.h gemm_iters() kstages : %d \n", Base::kStages);
+    //if (thread0()) printf("gemm/threadblock/mma_multistage.h gemm_iters() gemm_k_iterations : %d \n", gemm_k_iterations);
+    //if (thread0()) printf("gemm/threadblock/mma_multistage.h gemm_iters() kstages : %d \n", Base::kStages);
 
     PipeState pipe_state;
 
@@ -844,7 +844,7 @@ public:
       FragmentC const &src_accum
       ) {
 
-    if (thread0()) printf("gemm/threadblock/mma_multistage.h operator() 722\n");
+    //if (thread0()) printf("gemm/threadblock/mma_multistage.h operator() 722\n");
     //if (thread0()) printf("gemm/threadblock/mma_multistage.h gemm_k_iterations : %d 722\n", gemm_k_iterations);
     // Prologue (start fetching iterations of global fragments into shared memory)
     prologue(iterator_A, iterator_B, gemm_k_iterations);

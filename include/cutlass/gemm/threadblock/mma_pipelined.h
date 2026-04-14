@@ -417,7 +417,7 @@ public:
     IteratorB iterator_B,                             ///< iterator over B operand in global memory
     FragmentC const &src_accum)                       ///< source accumulator tile
   {
-    if (thread0()) printf("gemm/threadblcok/mma_pipelined.h\n");
+    //if (thread0()) printf("gemm/threadblcok/mma_pipelined.h\n");
     // Prologue
     prologue(iterator_A, iterator_B, gemm_k_iterations);
 

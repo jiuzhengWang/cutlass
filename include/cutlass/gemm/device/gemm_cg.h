@@ -422,7 +422,7 @@ public:
   /// Runs the kernel using initialized state.
   Status run(cudaStream_t stream = nullptr) {
 
-    printf("gemm/device/gemm_cg.h run() : %d\n", kStages);
+    //printf("gemm/device/gemm_cg.h run() : %d\n", kStages);
 
     ThreadblockSwizzle threadblock_swizzle;
 
