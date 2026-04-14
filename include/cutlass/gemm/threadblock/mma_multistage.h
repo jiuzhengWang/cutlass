@@ -866,7 +866,7 @@ public:
   // Float-scale variant: dual accumulator (INT32 MMA + FP32 running sum)
   // ============================================================
 
-  /// gemm_iters with float per-group scales and dual accumulator.
+  /// gemm_iters with FP16 per-group scales and dual accumulator.
   /// Each group of tiles_per_group K-tiles, the INT32 accumulator is
   /// dequantized (int32->float * scale), accumulated into an FP32 running
   /// sum, and then cleared.  The final FP32 result is bit-cast back into
@@ -878,7 +878,7 @@ public:
       FragmentC &accum,
       IteratorA &iterator_A,
       IteratorB &iterator_B,
-      float const* __restrict__ scales,
+      __half const* __restrict__ scales,
       int tiles_per_group)
   {
     using FragmentFP32 = Array<float, FragmentC::kElements>;
@@ -924,7 +924,8 @@ public:
 
       if (tile_in_group == tiles_per_group) {
         // Group boundary: INT32 → FP32, scale, accumulate, clear
-        float s = scales[group_idx];
+        // Load FP16 scale, convert to FP32 for computation
+        float s = __half2float(scales[group_idx]);
         CUTLASS_PRAGMA_UNROLL
         for (int i = 0; i < FragmentC::kElements; ++i) {
           fp32_accum[i] += static_cast<float>(accum[i]) * s;
@@ -946,7 +947,7 @@ public:
 
     // Handle trailing tiles that didn't form a complete group
     if (tile_in_group > 0) {
-      float s = scales[group_idx];
+      float s = __half2float(scales[group_idx]);
       CUTLASS_PRAGMA_UNROLL
       for (int i = 0; i < FragmentC::kElements; ++i) {
         fp32_accum[i] += static_cast<float>(accum[i]) * s;
@@ -966,7 +967,7 @@ public:
     __syncthreads();
   }
 
-  /// operator() with float per-group scales
+  /// operator() with FP16 per-group scales
   CUTLASS_DEVICE
   void operator()(
       int gemm_k_iterations,
@@ -974,7 +975,7 @@ public:
       IteratorA iterator_A,
       IteratorB iterator_B,
       FragmentC const &src_accum,
-      float const* __restrict__ scales,
+      __half const* __restrict__ scales,
       int tiles_per_group)
   {
     prologue(iterator_A, iterator_B, gemm_k_iterations);

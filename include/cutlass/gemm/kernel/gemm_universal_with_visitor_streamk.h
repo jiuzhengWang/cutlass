@@ -163,7 +163,7 @@ public:
     int32_t * ref_scale;
     int32_t group_size{2};
 
-    float const* float_scales{nullptr};
+    __half const* float_scales{nullptr};
     int tiles_per_group{0};
 
   protected:

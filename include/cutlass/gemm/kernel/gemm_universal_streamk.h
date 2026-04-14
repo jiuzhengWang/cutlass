@@ -152,7 +152,7 @@ public:
     int32_t * scale;
     int32_t group_size;
 
-    float const* float_scales = nullptr;   // Per-group float scales (float-scale variant)
+    __half const* float_scales = nullptr;   // Per-group FP16 scales (float-scale variant)
     int tiles_per_group = 0;               // K-tiles per group (float-scale variant)
 
     int avail_sms{-1};          /// The number of SMs that StreamK dispatch heuristics will attempt to load-balance across (-1 defaults to device width, 1 implies classic data-parallel scheduling)
@@ -325,7 +325,7 @@ public:
     int32_t * ref_scale;
     int32_t group_size{2};
 
-    float const* float_scales{nullptr};
+    __half const* float_scales{nullptr};
     int tiles_per_group{0};
 
 
