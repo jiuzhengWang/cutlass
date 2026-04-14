@@ -954,10 +954,11 @@ public:
     }
 
     // Bit-cast FP32 result into INT32 accum.
-    // The epilogue must use VisitorAccFetchAsFloat to reinterpret these bits.
+    // Use __float_as_int to avoid strict-aliasing UB.
+    // The epilogue must use VisitorAccFetchAsFloat to recover the float bits.
     CUTLASS_PRAGMA_UNROLL
     for (int i = 0; i < FragmentC::kElements; ++i) {
-      accum[i] = reinterpret_cast<int32_t const&>(fp32_accum[i]);
+      accum[i] = __float_as_int(fp32_accum[i]);
     }
 
     cutlass::arch::cp_async_fence();
