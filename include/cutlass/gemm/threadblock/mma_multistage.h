@@ -861,6 +861,126 @@ public:
     gemm_iters(gemm_k_iterations, accum, iterator_A, iterator_B);
     //if (thread0()) printf("gemm/threadblock/mma_multistage.h gemm_k_iterations : %d 722\n", gemm_k_iterations);
   }
+
+  // ============================================================
+  // Float-scale variant: dual accumulator (INT32 MMA + FP32 running sum)
+  // ============================================================
+
+  /// gemm_iters with float per-group scales and dual accumulator.
+  /// Each group of tiles_per_group K-tiles, the INT32 accumulator is
+  /// dequantized (int32->float * scale), accumulated into an FP32 running
+  /// sum, and then cleared.  The final FP32 result is bit-cast back into
+  /// the INT32 accumulator so that the epilogue can pick it up via
+  /// VisitorAccFetchAsFloat.
+  CUTLASS_DEVICE
+  void gemm_iters(
+      int gemm_k_iterations,
+      FragmentC &accum,
+      IteratorA &iterator_A,
+      IteratorB &iterator_B,
+      float const* __restrict__ scales,
+      int tiles_per_group)
+  {
+    using FragmentFP32 = Array<float, FragmentC::kElements>;
+    FragmentFP32 fp32_accum;
+    fp32_accum.clear();
+
+    PipeState pipe_state;
+
+    iterator_A.clear_mask(gemm_k_iterations == 0);
+    iterator_B.clear_mask(gemm_k_iterations == 0);
+
+    this->warp_tile_iterator_A_.set_kgroup_index(0);
+    this->warp_tile_iterator_A_.load(pipe_state.warp_loaded_frag_A_[0]);
+    ++this->warp_tile_iterator_A_;
+
+    this->warp_tile_iterator_B_.set_kgroup_index(0);
+    this->warp_tile_iterator_B_.load(pipe_state.warp_loaded_frag_B_[0]);
+    ++this->warp_tile_iterator_B_;
+
+    warp_mma_.transform(
+      pipe_state.warp_transformed_frag_A_[0],
+      pipe_state.warp_transformed_frag_B_[0],
+      pipe_state.warp_loaded_frag_A_[0],
+      pipe_state.warp_loaded_frag_B_[0]);
+
+    if (Detail::kStagedAccumulation) {
+      pipe_state.tmp_accum_.clear();
+    }
+
+    int tile_in_group = 0;
+    int group_idx = 0;
+
+    CUTLASS_GEMM_LOOP
+    for (; gemm_k_iterations > (-Base::kStages + 1);) {
+      mac_loop_iter(
+        pipe_state,
+        accum,
+        iterator_A,
+        iterator_B,
+        gemm_k_iterations);
+
+      tile_in_group++;
+
+      if (tile_in_group == tiles_per_group) {
+        // Group boundary: INT32 → FP32, scale, accumulate, clear
+        float s = scales[group_idx];
+        CUTLASS_PRAGMA_UNROLL
+        for (int i = 0; i < FragmentC::kElements; ++i) {
+          fp32_accum[i] += static_cast<float>(accum[i]) * s;
+          accum[i] = 0;
+        }
+        if (Detail::kStagedAccumulation) {
+          pipe_state.tmp_accum_.clear();
+        }
+        tile_in_group = 0;
+        group_idx++;
+      }
+    }
+
+    // Flush any staged partial into accum before the final dequant
+    if (Detail::kStagedAccumulation) {
+      plus<FragmentC> plus_accum;
+      accum = plus_accum(accum, pipe_state.tmp_accum_);
+    }
+
+    // Handle trailing tiles that didn't form a complete group
+    if (tile_in_group > 0) {
+      float s = scales[group_idx];
+      CUTLASS_PRAGMA_UNROLL
+      for (int i = 0; i < FragmentC::kElements; ++i) {
+        fp32_accum[i] += static_cast<float>(accum[i]) * s;
+      }
+    }
+
+    // Bit-cast FP32 result into INT32 accum.
+    // The epilogue must use VisitorAccFetchAsFloat to reinterpret these bits.
+    CUTLASS_PRAGMA_UNROLL
+    for (int i = 0; i < FragmentC::kElements; ++i) {
+      accum[i] = reinterpret_cast<int32_t const&>(fp32_accum[i]);
+    }
+
+    cutlass::arch::cp_async_fence();
+    cutlass::arch::cp_async_wait<0>();
+    __syncthreads();
+  }
+
+  /// operator() with float per-group scales
+  CUTLASS_DEVICE
+  void operator()(
+      int gemm_k_iterations,
+      FragmentC &accum,
+      IteratorA iterator_A,
+      IteratorB iterator_B,
+      FragmentC const &src_accum,
+      float const* __restrict__ scales,
+      int tiles_per_group)
+  {
+    prologue(iterator_A, iterator_B, gemm_k_iterations);
+    gmem_wait();
+    accum = src_accum;
+    gemm_iters(gemm_k_iterations, accum, iterator_A, iterator_B, scales, tiles_per_group);
+  }
 };
 
 /////////////////////////////////////////////////////////////////////////////////////////////////

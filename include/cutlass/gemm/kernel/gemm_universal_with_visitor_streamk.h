@@ -163,6 +163,9 @@ public:
     int32_t * ref_scale;
     int32_t group_size{2};
 
+    float const* float_scales{nullptr};
+    int tiles_per_group{0};
+
   protected:
 
     //
@@ -229,6 +232,8 @@ public:
       ref_idx(args.idx),
       ref_scale(args.scale),
       group_size(args.group_size),
+      float_scales(args.float_scales),
+      tiles_per_group(args.tiles_per_group),
       barrier_workspace(nullptr),
       partials_workspace(nullptr)
     {
@@ -688,10 +693,13 @@ protected:
       lane_idx);
 
     // Perform this tile's range of multiply-accumulate (MAC) iterations
-    //mma(tile_work.k_iters_remaining, accumulator_tile, iterator_A, iterator_B, accumulator_tile);
-    //if (thread0()) printf("gemm/kernel/gemm_universal_with_visitor_streamk.h process_tile() 685 : %d %d %d\n", params.ref_idx[0], params.ref_scale[0], params.group_size);
-    //printf("%d %d %d\n", blockIdx.x, threadIdx.x, tile_work.k_iters_remaining);
-    mma(tile_work.k_iters_remaining, accumulator_tile, iterator_A, iterator_B, accumulator_tile, params.ref_idx, params.ref_scale, params.group_size);
+    if (params.float_scales != nullptr) {
+      // Float-scale path: dual accumulator (INT32 MMA + FP32 running sum)
+      mma(tile_work.k_iters_remaining, accumulator_tile, iterator_A, iterator_B, accumulator_tile, params.float_scales, params.tiles_per_group);
+    } else {
+      // Original int32 power-of-2 scale path
+      mma(tile_work.k_iters_remaining, accumulator_tile, iterator_A, iterator_B, accumulator_tile, params.ref_idx, params.ref_scale, params.group_size);
+    }
 
     if ((ThreadblockSwizzle::kReductionStrategy == ThreadblockSwizzle::kAtomic) ||
         (params.block_mapping.reduction_blocks == 0) ||
