@@ -155,6 +155,13 @@ public:
     __half const* float_scales = nullptr;   // Per-group FP16 scales (float-scale variant)
     int tiles_per_group = 0;               // K-tiles per group (float-scale variant)
 
+    int16_t const* int_ratios = nullptr;    // Per-K-group INT16 ratios (integer-mainloop variant)
+    // tiles_per_group is shared between fp-scale and int-ratio paths
+
+    int16_t const* int_ratios_2d = nullptr; // [M, num_blocks] INT16 ratios (per-(token, block) variant)
+    int M_total = 0;                        // total M (= ratio_2d row count)
+    int num_blocks = 0;                     // K / block_size  (= ratio_2d col count, ratio stride)
+
     int avail_sms{-1};          /// The number of SMs that StreamK dispatch heuristics will attempt to load-balance across (-1 defaults to device width, 1 implies classic data-parallel scheduling)
 
 
@@ -327,6 +334,12 @@ public:
 
     __half const* float_scales{nullptr};
     int tiles_per_group{0};
+
+    int16_t const* int_ratios{nullptr};
+
+    int16_t const* int_ratios_2d{nullptr};
+    int M_total{0};
+    int num_blocks{0};
 
 
   protected:

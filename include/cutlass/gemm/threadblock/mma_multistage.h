@@ -983,6 +983,342 @@ public:
     accum = src_accum;
     gemm_iters(gemm_k_iterations, accum, iterator_A, iterator_B, scales, tiles_per_group);
   }
+
+  // ============================================================
+  // Integer-ratio variant: single INT32 accumulator + IMAD
+  // ============================================================
+
+  /// gemm_iters with INT16 per-K-group ratios (K-axis only, no per-token).
+  /// At each group boundary (every tiles_per_group K-tiles):
+  ///   main_acc[i] += partial[i] * int_ratio[group_idx];
+  ///   partial[i]   = 0;
+  /// At the end, main_acc is copied into accum so the epilogue can read INT32
+  /// directly (no bit-cast/VisitorAccFetchAsFloat needed).
+  /// Caller must ensure (worst-case partial) * (max ratio) * num_groups fits
+  /// into INT32. For W4A4 + RATIO_MAX <= 1023 + K <= 18944 it does.
+  CUTLASS_DEVICE
+  void gemm_iters(
+      int gemm_k_iterations,
+      FragmentC &accum,
+      IteratorA &iterator_A,
+      IteratorB &iterator_B,
+      int16_t const* __restrict__ int_ratios,
+      int tiles_per_group)
+  {
+    using FragmentMain = Array<int32_t, FragmentC::kElements>;
+    FragmentMain main_acc;
+    main_acc.clear();
+
+    PipeState pipe_state;
+
+    iterator_A.clear_mask(gemm_k_iterations == 0);
+    iterator_B.clear_mask(gemm_k_iterations == 0);
+
+    this->warp_tile_iterator_A_.set_kgroup_index(0);
+    this->warp_tile_iterator_A_.load(pipe_state.warp_loaded_frag_A_[0]);
+    ++this->warp_tile_iterator_A_;
+
+    this->warp_tile_iterator_B_.set_kgroup_index(0);
+    this->warp_tile_iterator_B_.load(pipe_state.warp_loaded_frag_B_[0]);
+    ++this->warp_tile_iterator_B_;
+
+    warp_mma_.transform(
+      pipe_state.warp_transformed_frag_A_[0],
+      pipe_state.warp_transformed_frag_B_[0],
+      pipe_state.warp_loaded_frag_A_[0],
+      pipe_state.warp_loaded_frag_B_[0]);
+
+    if (Detail::kStagedAccumulation) {
+      pipe_state.tmp_accum_.clear();
+    }
+
+    int tile_in_group = 0;
+    int group_idx = 0;
+
+    CUTLASS_GEMM_LOOP
+    for (; gemm_k_iterations > (-Base::kStages + 1);) {
+      mac_loop_iter(
+        pipe_state,
+        accum,
+        iterator_A,
+        iterator_B,
+        gemm_k_iterations);
+
+      tile_in_group++;
+
+      if (tile_in_group == tiles_per_group) {
+        // Group boundary: IMAD partial * ratio into main, clear partial
+        int32_t r = static_cast<int32_t>(int_ratios[group_idx]);
+        CUTLASS_PRAGMA_UNROLL
+        for (int i = 0; i < FragmentC::kElements; ++i) {
+          main_acc[i] += accum[i] * r;
+          accum[i] = 0;
+        }
+        if (Detail::kStagedAccumulation) {
+          pipe_state.tmp_accum_.clear();
+        }
+        tile_in_group = 0;
+        group_idx++;
+      }
+    }
+
+    // Flush any staged partial into accum before the final dequant
+    if (Detail::kStagedAccumulation) {
+      plus<FragmentC> plus_accum;
+      accum = plus_accum(accum, pipe_state.tmp_accum_);
+    }
+
+    // Trailing tiles that didn't form a complete group
+    if (tile_in_group > 0) {
+      int32_t r = static_cast<int32_t>(int_ratios[group_idx]);
+      CUTLASS_PRAGMA_UNROLL
+      for (int i = 0; i < FragmentC::kElements; ++i) {
+        main_acc[i] += accum[i] * r;
+      }
+    }
+
+    // Store main_acc back into accum (no bit-cast: epilogue reads INT32 directly)
+    CUTLASS_PRAGMA_UNROLL
+    for (int i = 0; i < FragmentC::kElements; ++i) {
+      accum[i] = main_acc[i];
+    }
+
+    cutlass::arch::cp_async_fence();
+    cutlass::arch::cp_async_wait<0>();
+    __syncthreads();
+  }
+
+  /// operator() with INT16 K-axis ratios (integer mainloop variant).
+  CUTLASS_DEVICE
+  void operator()(
+      int gemm_k_iterations,
+      FragmentC &accum,
+      IteratorA iterator_A,
+      IteratorB iterator_B,
+      FragmentC const &src_accum,
+      int16_t const* __restrict__ int_ratios,
+      int tiles_per_group)
+  {
+    prologue(iterator_A, iterator_B, gemm_k_iterations);
+    gmem_wait();
+    accum = src_accum;
+    gemm_iters(gemm_k_iterations, accum, iterator_A, iterator_B, int_ratios, tiles_per_group);
+  }
+
+  // ============================================================
+  // Per-(token, block) integer ratio variant
+  // ============================================================
+  //
+  // ratio_2d.shape = [M_total, num_blocks]   int16
+  // a_global.shape = [M_total]                fp32 (applied in epilogue, not here)
+  //
+  // Fragment layout (default tile <128,128,128>, warp <32,64,128>, m16n8k64 mma):
+  //   per warp:    m_iter=2, n_iter=8, kernel total elements = 2*8*4 = 64 per thread
+  //   element idx = ((m_iter * n_iter_count + n_iter) * 2 + sub_m) * 2 + sub_n
+  //   m_local in warp = m_iter*16 + sub_m*8 + (lane/4)
+  //   m_global        = cta_m_offset + warp_m_idx * WarpShape::kM + m_local
+  //
+  CUTLASS_DEVICE
+  void gemm_iters(
+      int gemm_k_iterations,
+      FragmentC &accum,
+      IteratorA &iterator_A,
+      IteratorB &iterator_B,
+      int16_t const* __restrict__ ratio_2d,
+      int M_total,
+      int num_blocks_total,
+      int cta_m_offset,
+      int tiles_per_group,
+      int group_idx_start)        // ★ NEW: starting global group index for this CTA's K segment
+  {
+    using FragmentMain = Array<int32_t, FragmentC::kElements>;
+    FragmentMain main_acc;
+    main_acc.clear();
+
+    // ── Compute per-thread m_global for the 4 distinct m_local rows ──
+    // (default tile assumption: m16n8k64 mma + WarpShape::kM == 32 + WarpCount::kM warps in M)
+    int warp_idx_total = threadIdx.x / 32;
+    int lane           = threadIdx.x % 32;
+    int warp_idx_mn = warp_idx_total % (Base::WarpCount::kM * Base::WarpCount::kN);
+    int warp_m_idx  = warp_idx_mn % Base::WarpCount::kM;
+    int warp_m_start = warp_m_idx * Base::WarpGemm::kM;       // 0/32/64/96 for default
+    int lane_m_off   = lane / 4;
+
+    // m_global per thread, indexed by (m_iter * 2 + sub_m) ∈ {0, 1, 2, 3}
+    int m_global_per[4];
+    #pragma unroll
+    for (int i = 0; i < 4; ++i) {
+      // m_local in warp = (i/2) * 16 + (i%2) * 8 + lane_m_off
+      m_global_per[i] = cta_m_offset + warp_m_start + (i / 2) * 16 + (i % 2) * 8 + lane_m_off;
+    }
+
+    PipeState pipe_state;
+    iterator_A.clear_mask(gemm_k_iterations == 0);
+    iterator_B.clear_mask(gemm_k_iterations == 0);
+
+    this->warp_tile_iterator_A_.set_kgroup_index(0);
+    this->warp_tile_iterator_A_.load(pipe_state.warp_loaded_frag_A_[0]);
+    ++this->warp_tile_iterator_A_;
+
+    this->warp_tile_iterator_B_.set_kgroup_index(0);
+    this->warp_tile_iterator_B_.load(pipe_state.warp_loaded_frag_B_[0]);
+    ++this->warp_tile_iterator_B_;
+
+    warp_mma_.transform(
+      pipe_state.warp_transformed_frag_A_[0],
+      pipe_state.warp_transformed_frag_B_[0],
+      pipe_state.warp_loaded_frag_A_[0],
+      pipe_state.warp_loaded_frag_B_[0]);
+
+    if (Detail::kStagedAccumulation) {
+      pipe_state.tmp_accum_.clear();
+    }
+
+    int tile_in_group = 0;
+    int group_idx = group_idx_start;     // ★ start at this CTA's K segment offset, not 0
+
+    // FragmentC layout assumption:
+    //   For each warp's MmaTile = WarpShape::kM × WarpShape::kN over the InstShape m16n8:
+    //     kMmaIterM = WarpShape::kM / 16
+    //     kMmaIterN = WarpShape::kN / 8
+    //     each mma instance contributes 4 elements to FragmentC (2 sub_m × 2 sub_n)
+    //   Linearization: ((m_iter * kMmaIterN + n_iter) * 2 + sub_m) * 2 + sub_n
+    //   This matches cutlass default for m16n8 tensorop.
+    constexpr int kMmaIterM = Base::WarpGemm::kM / 16;     // e.g. 2
+    constexpr int kMmaIterN = Base::WarpGemm::kN / 8;      // e.g. 8
+
+    CUTLASS_GEMM_LOOP
+    for (; gemm_k_iterations > (-Base::kStages + 1);) {
+      mac_loop_iter(
+        pipe_state,
+        accum,
+        iterator_A,
+        iterator_B,
+        gemm_k_iterations);
+
+      tile_in_group++;
+
+      if (tile_in_group == tiles_per_group) {
+        // Mainloop runs num_blocks + (kStages-1) times to drain pipeline.
+        // During drain phase (group_idx >= num_blocks_total), shmem holds
+        // stale K-tile data (cp_async_zfill leaves last-stage data); accum
+        // would accumulate spurious values. Skip dequant in drain phase.
+        if (group_idx < num_blocks_total) {
+          // Load 4 ratios for this thread (per-(m_global_per[i], group_idx)).
+          // Note: lanes 0..3 share the same m_local (m_local depends on lane/4),
+          // so they read the same address; L1 cache absorbs the redundancy.
+          // (Tried explicit warp-shuffle broadcast: ~3% slower due to divergence.)
+          // Load 4 ratios for this thread (per-(m_global_per[i], group_idx)).
+          // Note: lanes 0..3 share the same m_local (m_local depends on lane/4),
+          // so they read the same address; L1 cache absorbs the redundancy.
+          int32_t r[4];
+          #pragma unroll
+          for (int i = 0; i < 4; ++i) {
+            int m = m_global_per[i];
+            int16_t v = (m < M_total)
+                ? __ldg(ratio_2d + m * num_blocks_total + group_idx)
+                : (int16_t)0;
+            r[i] = (int32_t)v;
+          }
+
+          // Apply IMAD per fragment element using its (m_iter, sub_m) → r[i] mapping.
+          // Fragment layout: [n_iter][m_iter][sub_m][sub_n] (n_iter outer)
+          #pragma unroll
+          for (int n_iter = 0; n_iter < kMmaIterN; ++n_iter) {
+            #pragma unroll
+            for (int m_iter = 0; m_iter < kMmaIterM; ++m_iter) {
+              #pragma unroll
+              for (int sub_m = 0; sub_m < 2; ++sub_m) {
+                int rid = m_iter * 2 + sub_m;
+                #pragma unroll
+                for (int sub_n = 0; sub_n < 2; ++sub_n) {
+                  int e = ((n_iter * kMmaIterM + m_iter) * 2 + sub_m) * 2 + sub_n;
+                  main_acc[e] += accum[e] * r[rid];
+                  accum[e] = 0;
+                }
+              }
+            }
+          }
+        } else {
+          // Drain phase: just clear accum, don't accumulate stale partials.
+          CUTLASS_PRAGMA_UNROLL
+          for (int i = 0; i < FragmentC::kElements; ++i) {
+            accum[i] = 0;
+          }
+        }
+
+        if (Detail::kStagedAccumulation) {
+          pipe_state.tmp_accum_.clear();
+        }
+        tile_in_group = 0;
+        group_idx++;
+      }
+    }
+
+    if (Detail::kStagedAccumulation) {
+      plus<FragmentC> plus_accum;
+      accum = plus_accum(accum, pipe_state.tmp_accum_);
+    }
+
+    // Trailing tiles
+    if (tile_in_group > 0) {
+      int32_t r[4];
+      #pragma unroll
+      for (int i = 0; i < 4; ++i) {
+        int m = m_global_per[i];
+        int16_t v = (m < M_total)
+            ? __ldg(ratio_2d + m * num_blocks_total + group_idx)
+            : (int16_t)0;
+        r[i] = (int32_t)v;
+      }
+      #pragma unroll
+      for (int n_iter = 0; n_iter < kMmaIterN; ++n_iter) {
+        #pragma unroll
+        for (int m_iter = 0; m_iter < kMmaIterM; ++m_iter) {
+          #pragma unroll
+          for (int sub_m = 0; sub_m < 2; ++sub_m) {
+            int rid = m_iter * 2 + sub_m;
+            #pragma unroll
+            for (int sub_n = 0; sub_n < 2; ++sub_n) {
+              int e = ((n_iter * kMmaIterM + m_iter) * 2 + sub_m) * 2 + sub_n;
+              main_acc[e] += accum[e] * r[rid];
+            }
+          }
+        }
+      }
+    }
+
+    CUTLASS_PRAGMA_UNROLL
+    for (int i = 0; i < FragmentC::kElements; ++i) {
+      accum[i] = main_acc[i];
+    }
+
+    cutlass::arch::cp_async_fence();
+    cutlass::arch::cp_async_wait<0>();
+    __syncthreads();
+  }
+
+  /// operator() with per-(token, block) INT16 ratios.
+  CUTLASS_DEVICE
+  void operator()(
+      int gemm_k_iterations,
+      FragmentC &accum,
+      IteratorA iterator_A,
+      IteratorB iterator_B,
+      FragmentC const &src_accum,
+      int16_t const* __restrict__ ratio_2d,
+      int M_total,
+      int num_blocks_total,
+      int cta_m_offset,
+      int tiles_per_group,
+      int group_idx_start)        // ★ NEW: starting global group index
+  {
+    prologue(iterator_A, iterator_B, gemm_k_iterations);
+    gmem_wait();
+    accum = src_accum;
+    gemm_iters(gemm_k_iterations, accum, iterator_A, iterator_B,
+               ratio_2d, M_total, num_blocks_total, cta_m_offset, tiles_per_group, group_idx_start);
+  }
 };
 
 /////////////////////////////////////////////////////////////////////////////////////////////////
