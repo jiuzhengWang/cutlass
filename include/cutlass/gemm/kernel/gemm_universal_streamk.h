@@ -148,6 +148,20 @@ public:
     typename LayoutC::Stride::LongIndex ldc{0};
     typename LayoutC::Stride::LongIndex ldd{0};
 
+    int32_t * idx;
+    int32_t * scale;
+    int32_t group_size;
+
+    __half const* float_scales = nullptr;   // Per-group FP16 scales (float-scale variant)
+    int tiles_per_group = 0;               // K-tiles per group (float-scale variant)
+
+    int16_t const* int_ratios = nullptr;    // Per-K-group INT16 ratios (integer-mainloop variant)
+    // tiles_per_group is shared between fp-scale and int-ratio paths
+
+    int16_t const* int_ratios_2d = nullptr; // [M, num_blocks] INT16 ratios (per-(token, block) variant)
+    int M_total = 0;                        // total M (= ratio_2d row count)
+    int num_blocks = 0;                     // K / block_size  (= ratio_2d col count, ratio stride)
+
     int avail_sms{-1};          /// The number of SMs that StreamK dispatch heuristics will attempt to load-balance across (-1 defaults to device width, 1 implies classic data-parallel scheduling)
 
 
@@ -224,6 +238,44 @@ public:
       CUTLASS_TRACE_HOST("GemmUniversalStreamk::Arguments::Arguments() - problem_size: " << problem_size);
     }
 
+    /// Constructor
+    Arguments(
+      GemmUniversalMode mode,
+      GemmCoord problem_size,
+      int batch_split,                              /// Either (mode == GemmUniversalMode::kBatched) the batch count, or (mode == GemmUniversalMode::kGemm) the tile-splitting factor (1 defaults to StreamK, >1 emulates Split-K)
+      typename EpilogueOutputOp::Params epilogue,
+      void const * ptr_A,
+      void const * ptr_B,
+      void const * ptr_C,
+      void * ptr_D,
+      int64_t batch_stride_A,
+      int64_t batch_stride_B,
+      int64_t batch_stride_C,
+      int64_t batch_stride_D,
+      typename LayoutA::Stride::LongIndex lda,
+      typename LayoutB::Stride::LongIndex ldb,
+      typename LayoutC::Stride::LongIndex ldc,
+      typename LayoutC::Stride::LongIndex ldd,
+      int32_t * ref_idx,
+      int32_t * ref_scale,
+      int32_t ref_group_size,
+      int avail_sms = -1                            /// The number of SMs that StreamK dispatch heuristics will attempt to load-balance across (-1 defaults to device width, 1 implies classic data-parallel scheduling)
+    ):
+      mode(mode),
+      problem_size(problem_size),
+      batch_count(batch_split),
+      epilogue(epilogue),
+      ptr_A(ptr_A), ptr_B(ptr_B), ptr_C(ptr_C), ptr_D(ptr_D),
+      batch_stride_A(batch_stride_A), batch_stride_B(batch_stride_B), batch_stride_C(batch_stride_C), batch_stride_D(batch_stride_D),
+      lda(lda), ldb(ldb), ldc(ldc), ldd(ldd), idx(ref_idx), scale(ref_scale), group_size(ref_group_size), avail_sms(avail_sms)
+    {
+      stride_a = make_Coord(lda);
+      stride_b = make_Coord(ldb);
+      stride_c = make_Coord(ldc);
+      stride_d = make_Coord(ldd);
+      CUTLASS_TRACE_HOST("GemmUniversalStreamk::Arguments::Arguments() - problem_size: " << problem_size);
+    }
+
     /// Returns arguments for the transposed problem
     Arguments transposed_problem() const
     {
@@ -275,6 +327,19 @@ public:
 
     int64_t batch_stride_D{0};
     int64_t batch_stride_C{0};
+
+    int32_t * ref_idx;
+    int32_t * ref_scale;
+    int32_t group_size{2};
+
+    __half const* float_scales{nullptr};
+    int tiles_per_group{0};
+
+    int16_t const* int_ratios{nullptr};
+
+    int16_t const* int_ratios_2d{nullptr};
+    int M_total{0};
+    int num_blocks{0};
 
 
   protected:
@@ -338,6 +403,9 @@ public:
       batch_stride_B(args.batch_stride_B),
       batch_stride_C(args.batch_stride_C),
       batch_stride_D(args.batch_stride_D),
+      ref_idx(args.ref_idx),
+      ref_scale(args.ref_scale),
+      group_size(args.group_size),
       barrier_workspace(nullptr),
       partials_workspace(nullptr)
     {
@@ -953,7 +1021,7 @@ protected:
       lane_idx);
 
     // Perform this tile's range of multiply-accumulate (MAC) iterations
-    mma(tile_work.k_iters_remaining, accumulator_tile, iterator_A, iterator_B, accumulator_tile);
+    mma(tile_work.k_iters_remaining, accumulator_tile, iterator_A, iterator_B, accumulator_tile, params.ref_idx, params.ref_scale, params.group_size);
 
     if ((ThreadblockSwizzle::kReductionStrategy == ThreadblockSwizzle::kAtomic) ||
         (params.block_mapping.reduction_blocks == 0) ||
@@ -1153,6 +1221,7 @@ public:
   CUTLASS_DEVICE
   void operator()()
   {
+    
     // Generic SK code path
     gemm();
 

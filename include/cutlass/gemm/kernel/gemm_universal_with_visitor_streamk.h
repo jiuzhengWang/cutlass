@@ -159,6 +159,18 @@ public:
     int64_t batch_stride_D{0};
     int64_t batch_stride_C{0};
 
+    int32_t * ref_idx;
+    int32_t * ref_scale;
+    int32_t group_size{2};
+
+    __half const* float_scales{nullptr};
+    int tiles_per_group{0};
+
+    int16_t const* int_ratios{nullptr};
+
+    int16_t const* int_ratios_2d{nullptr};
+    int M_total{0};
+    int num_blocks{0};
 
   protected:
 
@@ -223,6 +235,15 @@ public:
       batch_stride_B(args.batch_stride_B),
       batch_stride_C(args.batch_stride_C),
       batch_stride_D(args.batch_stride_D),
+      ref_idx(args.idx),
+      ref_scale(args.scale),
+      group_size(args.group_size),
+      float_scales(args.float_scales),
+      tiles_per_group(args.tiles_per_group),
+      int_ratios(args.int_ratios),
+      int_ratios_2d(args.int_ratios_2d),
+      M_total(args.M_total),
+      num_blocks(args.num_blocks),
       barrier_workspace(nullptr),
       partials_workspace(nullptr)
     {
@@ -679,8 +700,35 @@ protected:
       warp_idx,
       lane_idx);
 
+    // Global index of this CTA's first K-tile. StreamK segments start at
+    // arbitrary K-tile boundaries, which need not be group (block) boundaries
+    // when tiles_per_group > 1 (block_size > Mma::Shape::kK).
+    int k_tile_start = tile_work.k_begin / Mma::Shape::kK;
+
     // Perform this tile's range of multiply-accumulate (MAC) iterations
-    mma(tile_work.k_iters_remaining, accumulator_tile, iterator_A, iterator_B, accumulator_tile);
+    if (params.int_ratios_2d != nullptr) {
+      // Per-(token, block) INT-ratio path: ratio[m, g] varies per output row.
+      // CTA's m offset = tile_work.tiled_coord.m() * Mma::Shape::kM.
+      int cta_m_offset = tile_work.tiled_coord.m() * Mma::Shape::kM;
+      // streamk may split K across CTAs: each CTA processes K-segment [k_begin, k_end).
+      // group_idx_start = k_begin / block_size (in elements).
+      // block_size = tiles_per_group * Mma::Shape::kK.
+      // tile_in_group_start = intra-block K-tile offset of k_begin (0 if bs == kK).
+      int group_idx_start = k_tile_start / params.tiles_per_group;
+      int tile_in_group_start = k_tile_start % params.tiles_per_group;
+      mma(tile_work.k_iters_remaining, accumulator_tile, iterator_A, iterator_B, accumulator_tile,
+          params.int_ratios_2d, params.M_total, params.num_blocks, cta_m_offset, params.tiles_per_group, group_idx_start,
+          tile_in_group_start);
+    } else if (params.int_ratios != nullptr) {
+      // INT-ratio path (K-axis only): single INT32 accumulator + IMAD scaling
+      mma(tile_work.k_iters_remaining, accumulator_tile, iterator_A, iterator_B, accumulator_tile, params.int_ratios, params.tiles_per_group, k_tile_start);
+    } else if (params.float_scales != nullptr) {
+      // Float-scale path: dual accumulator (INT32 MMA + FP32 running sum)
+      mma(tile_work.k_iters_remaining, accumulator_tile, iterator_A, iterator_B, accumulator_tile, params.float_scales, params.tiles_per_group, k_tile_start);
+    } else {
+      // Original int32 power-of-2 scale path
+      mma(tile_work.k_iters_remaining, accumulator_tile, iterator_A, iterator_B, accumulator_tile, params.ref_idx, params.ref_scale, params.group_size);
+    }
 
     if ((ThreadblockSwizzle::kReductionStrategy == ThreadblockSwizzle::kAtomic) ||
         (params.block_mapping.reduction_blocks == 0) ||
@@ -689,7 +737,6 @@ protected:
       //
       // Cooperative SK peer reduction or DP block
       //
-
       int first_block_idx = params.block_mapping.get_first_block_idx(tile_work.tile_idx, block_idx);
 
       if (!tile_work.tile_finished(params)) {
